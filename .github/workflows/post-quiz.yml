@@ -1,0 +1,23 @@
+name: Post Kerala PSC Quiz to Telegram
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Runs every 2 hours (optional alternative if you want more than Vercel Hobby's 1x/day cron)
+    - cron: "0 */2 * * *"
+
+jobs:
+  trigger-vercel-cron:
+    if: ${{ vars.VERCEL_CRON_URL != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Vercel /api/cron
+        env:
+          VERCEL_CRON_URL: ${{ vars.VERCEL_CRON_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -n "$CRON_SECRET" ]; then
+            curl --fail-with-body -sS -H "Authorization: Bearer $CRON_SECRET" "$VERCEL_CRON_URL"
+          else
+            curl --fail-with-body -sS "$VERCEL_CRON_URL"
+          fi
