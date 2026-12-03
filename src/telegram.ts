@@ -1,4 +1,4 @@
-import type { QuizQuestion } from "./types.ts";
+import type { QuizQuestion } from "./types.js";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const TELEGRAM_MAX_EXPLANATION_LEN = 200;

@@ -1,4 +1,4 @@
-import { handleWebhookRequest, readBotEnv } from "../src/bot.ts";
+import { handleWebhookRequest, readBotEnv } from "../src/bot.js";
 
 export function GET(): Response {
   return Response.json({

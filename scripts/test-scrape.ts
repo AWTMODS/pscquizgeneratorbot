@@ -1,4 +1,4 @@
-import { DEFAULT_SCRAPE_FEED_URL, scrapeKeralaPscFeedPage } from "../src/scraper.ts";
+import { DEFAULT_SCRAPE_FEED_URL, scrapeKeralaPscFeedPage } from "../src/scraper.js";
 
 const startIndex = Number.parseInt(process.argv[2] ?? "1", 10) || 1;
 const maxPapers = Number.parseInt(process.argv[3] ?? "3", 10) || 3;

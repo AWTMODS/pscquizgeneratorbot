@@ -6,9 +6,9 @@ import {
   saveState,
   scrapeIntoState,
   takeNextQuestion,
-} from "./storage.ts";
-import { sendMessage, sendQuizPoll } from "./telegram.ts";
-import type { BotEnv, TelegramMessage, TelegramUpdate } from "./types.ts";
+} from "./storage.js";
+import { sendMessage, sendQuizPoll } from "./telegram.js";
+import type { BotEnv, TelegramMessage, TelegramUpdate } from "./types.js";
 
 export function readBotEnv(): BotEnv {
   return {

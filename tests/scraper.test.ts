@@ -4,20 +4,20 @@ import {
   handleCronRequest,
   handleHealthRequest,
   handleWebhookRequest,
-} from "../src/bot.ts";
+} from "../src/bot.js";
 import {
   cleanHtmlText,
   decodeHtmlEntities,
   extractQuestionsFromPaperHtml,
   scrapeKeralaPscFeedPage,
-} from "../src/scraper.ts";
+} from "../src/scraper.js";
 import {
   loadState,
   resetMemoryStateForTests,
   saveState,
-} from "../src/storage.ts";
-import { formatQuizExplanation, sendQuizPoll } from "../src/telegram.ts";
-import type { BotEnv } from "../src/types.ts";
+} from "../src/storage.js";
+import { formatQuizExplanation, sendQuizPoll } from "../src/telegram.js";
+import type { BotEnv } from "../src/types.js";
 
 test("decodeHtmlEntities and cleanHtmlText normalize Malayalam HTML cleanly", () => {
   const raw =
