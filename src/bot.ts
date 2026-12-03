@@ -418,6 +418,32 @@ export async function handleWebhookNodeRequest(
   sendJson(res, 200, { ok: true });
 }
 
+function isCronAuthorized(req: NodeApiRequest, cronSecret: string): boolean {
+  const authHeader = getHeader(req, "authorization")?.trim();
+  if (authHeader === `Bearer ${cronSecret}` || authHeader === cronSecret) {
+    return true;
+  }
+
+  const headerSecret = getHeader(req, "x-cron-secret")?.trim();
+  if (headerSecret === cronSecret) {
+    return true;
+  }
+
+  try {
+    const reqUrl = new URL(req.url ?? "/", "https://localhost");
+    const querySecret = (
+      reqUrl.searchParams.get("secret") ?? reqUrl.searchParams.get("token")
+    )?.trim();
+    if (querySecret === cronSecret) {
+      return true;
+    }
+  } catch {
+    // Ignore malformed request URL
+  }
+
+  return false;
+}
+
 export async function handleCronNodeRequest(
   req: NodeApiRequest,
   res: ServerResponse,
@@ -430,12 +456,9 @@ export async function handleCronNodeRequest(
   }
 
   const cronSecret = env.CRON_SECRET?.trim();
-  if (cronSecret) {
-    const authHeader = getHeader(req, "authorization");
-    if (authHeader !== `Bearer ${cronSecret}`) {
-      sendJson(res, 401, { ok: false, error: "Unauthorized" });
-      return;
-    }
+  if (cronSecret && !isCronAuthorized(req, cronSecret)) {
+    sendJson(res, 401, { ok: false, error: "Unauthorized" });
+    return;
   }
 
   if (!env.TELEGRAM_BOT_TOKEN) {

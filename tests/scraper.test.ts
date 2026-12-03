@@ -24,11 +24,13 @@ import type { BotEnv } from "../src/types";
 
 function createMockReq(options: {
   method?: string;
+  url?: string;
   headers?: Record<string, string>;
   body?: unknown;
 }): NodeApiRequest {
   const req = new EventEmitter() as NodeApiRequest;
   req.method = options.method ?? "GET";
+  req.url = options.url ?? "/";
   req.headers = options.headers ?? {};
   req.body = options.body;
   return req;
@@ -465,7 +467,7 @@ test("Vercel Node handlers validate secrets and never repeat channel questions",
   await handleCronNodeRequest(
     createMockReq({
       method: "GET",
-      headers: { authorization: "Bearer cron-secret" },
+      url: "/api/cron?secret=cron-secret",
     }),
     secondCronMock.res,
     env,
@@ -474,4 +476,17 @@ test("Vercel Node handlers validate secrets and never repeat channel questions",
   assert.equal(secondCronMock.getStatus(), 200);
   assert.equal(secondCronMock.getJson<{ posted: number }>().posted, 0);
   assert.equal(sentPolls.length, 1);
+
+  // Raw Authorization header without "Bearer " prefix is also accepted
+  const rawAuthMock = createMockRes();
+  await handleCronNodeRequest(
+    createMockReq({
+      method: "GET",
+      headers: { authorization: "cron-secret" },
+    }),
+    rawAuthMock.res,
+    env,
+    fakeFetch
+  );
+  assert.equal(rawAuthMock.getStatus(), 200);
 });
