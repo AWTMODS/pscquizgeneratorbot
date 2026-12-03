@@ -247,6 +247,22 @@ test("Upstash Redis state load and save use REST API", async () => {
   assert.match(savedBody, /"q2"/);
 });
 
+test("Upstash Redis supports custom Vercel prefix like PSCBOT_KV_REST_API_*", async () => {
+  const env: BotEnv = {
+    TELEGRAM_BOT_TOKEN: "t",
+    PSCBOT_KV_REST_API_URL: "https://still-coral.upstash.io",
+    PSCBOT_KV_REST_API_TOKEN: "kv-secret",
+  };
+  let seenUrl = "";
+  const fakeFetch: typeof fetch = async (input) => {
+    seenUrl = String(input);
+    return new Response(JSON.stringify({ result: null }), { status: 200 });
+  };
+  const state = await loadState(env, fakeFetch);
+  assert.equal(state.pool.length, 0);
+  assert.match(seenUrl, /^https:\/\/still-coral\.upstash\.io\/get\//);
+});
+
 test("Regular users can only run /quiz and /quiz does not repeat or drain channel pool", async () => {
   resetMemoryStateForTests();
   const env: BotEnv = {

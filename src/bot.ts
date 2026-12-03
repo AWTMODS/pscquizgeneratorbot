@@ -16,7 +16,28 @@ export interface NodeApiRequest extends IncomingMessage {
   body?: unknown;
 }
 
+function findPrefixedEnvPair(
+  urlSuffix: string,
+  tokenSuffix: string
+): { url?: string; token?: string } {
+  for (const key of Object.keys(process.env)) {
+    if (key.endsWith(urlSuffix)) {
+      const prefix = key.slice(0, -urlSuffix.length);
+      const tokenKey = `${prefix}${tokenSuffix}`;
+      const url = process.env[key];
+      const token = process.env[tokenKey];
+      if (url && token) {
+        return { url, token };
+      }
+    }
+  }
+  return {};
+}
+
 export function readBotEnv(): BotEnv {
+  const prefixedKv = findPrefixedEnvPair("_KV_REST_API_URL", "_KV_REST_API_TOKEN");
+  const prefixedRedis = findPrefixedEnvPair("_REDIS_REST_URL", "_REDIS_REST_TOKEN");
+
   return {
     TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN ?? "",
     TELEGRAM_WEBHOOK_SECRET: process.env.TELEGRAM_WEBHOOK_SECRET,
@@ -26,10 +47,14 @@ export function readBotEnv(): BotEnv {
     INCLUDE_SOURCE_EXPLANATION: process.env.INCLUDE_SOURCE_EXPLANATION,
     ADMIN_CHAT_IDS: process.env.ADMIN_CHAT_IDS,
     CRON_SECRET: process.env.CRON_SECRET,
-    UPSTASH_REDIS_REST_URL: process.env.UPSTASH_REDIS_REST_URL,
-    UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
-    KV_REST_API_URL: process.env.KV_REST_API_URL,
-    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN,
+    UPSTASH_REDIS_REST_URL:
+      process.env.UPSTASH_REDIS_REST_URL ?? prefixedRedis.url,
+    UPSTASH_REDIS_REST_TOKEN:
+      process.env.UPSTASH_REDIS_REST_TOKEN ?? prefixedRedis.token,
+    KV_REST_API_URL: process.env.KV_REST_API_URL ?? prefixedKv.url,
+    KV_REST_API_TOKEN: process.env.KV_REST_API_TOKEN ?? prefixedKv.token,
+    PSCBOT_KV_REST_API_URL: process.env.PSCBOT_KV_REST_API_URL,
+    PSCBOT_KV_REST_API_TOKEN: process.env.PSCBOT_KV_REST_API_TOKEN,
   };
 }
 

@@ -22,8 +22,16 @@ export function createEmptyState(): StoredState {
 }
 
 function getRedisConfig(env: BotEnv): { url: string; token: string } | null {
-  const url = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim();
-  const token = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim();
+  const url = (
+    env.UPSTASH_REDIS_REST_URL ??
+    env.KV_REST_API_URL ??
+    env.PSCBOT_KV_REST_API_URL
+  )?.trim();
+  const token = (
+    env.UPSTASH_REDIS_REST_TOKEN ??
+    env.KV_REST_API_TOKEN ??
+    env.PSCBOT_KV_REST_API_TOKEN
+  )?.trim();
   if (!url || !token) return null;
   return { url: url.replace(/\/+$/, ""), token };
 }

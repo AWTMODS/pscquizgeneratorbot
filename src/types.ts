@@ -11,6 +11,8 @@ export interface BotEnv {
   UPSTASH_REDIS_REST_TOKEN?: string;
   KV_REST_API_URL?: string;
   KV_REST_API_TOKEN?: string;
+  PSCBOT_KV_REST_API_URL?: string;
+  PSCBOT_KV_REST_API_TOKEN?: string;
 }
 
 export interface QuizQuestion {
