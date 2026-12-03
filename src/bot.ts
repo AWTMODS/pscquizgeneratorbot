@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   createEmptyState,
   isPersistentStorageConfigured,
@@ -6,9 +7,13 @@ import {
   saveState,
   scrapeIntoState,
   takeNextQuestion,
-} from "./storage.js";
-import { sendMessage, sendQuizPoll } from "./telegram.js";
-import type { BotEnv, TelegramMessage, TelegramUpdate } from "./types.js";
+} from "./storage";
+import { sendMessage, sendQuizPoll } from "./telegram";
+import type { BotEnv, TelegramMessage, TelegramUpdate } from "./types";
+
+export interface NodeApiRequest extends IncomingMessage {
+  body?: unknown;
+}
 
 export function readBotEnv(): BotEnv {
   return {
@@ -61,6 +66,37 @@ function parseCommand(text: string): { command: string; args: string[] } | null 
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(payload));
+}
+
+function getHeader(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name.toLowerCase()];
+  if (Array.isArray(value)) return value[0];
+  return value;
+}
+
+async function readJsonBody(req: NodeApiRequest): Promise<unknown> {
+  if (req.body !== undefined) {
+    if (typeof req.body === "string") {
+      return JSON.parse(req.body);
+    }
+    return req.body;
+  }
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+  }
+  const raw = Buffer.concat(chunks).toString("utf8").trim();
+  if (!raw) {
+    throw new Error("Empty body");
+  }
+  return JSON.parse(raw);
 }
 
 export async function postQuizzesToTarget(
@@ -258,33 +294,49 @@ export async function handleTelegramCommand(
   }
 }
 
-export async function handleWebhookRequest(
-  request: Request,
+export async function handleWebhookNodeRequest(
+  req: NodeApiRequest,
+  res: ServerResponse,
   env: BotEnv,
   fetchFn: typeof fetch = fetch
-): Promise<Response> {
+): Promise<void> {
+  if (req.method === "GET") {
+    sendJson(res, 200, {
+      ok: true,
+      endpoint: "/api/webhook",
+      message: "Send Telegram POST updates here.",
+    });
+    return;
+  }
+
+  if (req.method !== "POST") {
+    sendJson(res, 405, { ok: false, error: "Method not allowed" });
+    return;
+  }
+
   if (!env.TELEGRAM_BOT_TOKEN) {
-    return Response.json(
-      { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" },
-      { status: 500 }
-    );
+    sendJson(res, 500, {
+      ok: false,
+      error: "TELEGRAM_BOT_TOKEN is not configured",
+    });
+    return;
   }
 
   const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET?.trim();
   if (expectedSecret) {
-    const providedSecret = request.headers.get(
-      "X-Telegram-Bot-Api-Secret-Token"
-    );
+    const providedSecret = getHeader(req, "x-telegram-bot-api-secret-token");
     if (providedSecret !== expectedSecret) {
-      return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+      sendJson(res, 401, { ok: false, error: "Unauthorized" });
+      return;
     }
   }
 
   let update: TelegramUpdate;
   try {
-    update = (await request.json()) as TelegramUpdate;
+    update = (await readJsonBody(req)) as TelegramUpdate;
   } catch {
-    return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400 });
+    sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+    return;
   }
 
   const message = update.message ?? update.edited_message;
@@ -296,48 +348,69 @@ export async function handleWebhookRequest(
     }
   }
 
-  return Response.json({ ok: true });
+  sendJson(res, 200, { ok: true });
 }
 
-export async function handleCronRequest(
-  request: Request,
+export async function handleCronNodeRequest(
+  req: NodeApiRequest,
+  res: ServerResponse,
   env: BotEnv,
   fetchFn: typeof fetch = fetch
-): Promise<Response> {
+): Promise<void> {
+  if (req.method !== "GET" && req.method !== "POST") {
+    sendJson(res, 405, { ok: false, error: "Method not allowed" });
+    return;
+  }
+
   const cronSecret = env.CRON_SECRET?.trim();
   if (cronSecret) {
-    const authHeader = request.headers.get("Authorization");
+    const authHeader = getHeader(req, "authorization");
     if (authHeader !== `Bearer ${cronSecret}`) {
-      return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+      sendJson(res, 401, { ok: false, error: "Unauthorized" });
+      return;
     }
   }
 
   if (!env.TELEGRAM_BOT_TOKEN) {
-    return Response.json(
-      { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" },
-      { status: 500 }
-    );
+    sendJson(res, 500, {
+      ok: false,
+      error: "TELEGRAM_BOT_TOKEN is not configured",
+    });
+    return;
   }
 
   const rawCount = Number.parseInt(env.POSTS_PER_CRON ?? "1", 10);
   const count = Number.isFinite(rawCount) ? Math.max(1, Math.min(5, rawCount)) : 1;
   const channelId = getChannelId(env);
 
-  const result = await postQuizzesToTarget(env, channelId, count, fetchFn);
-  return Response.json({
-    ok: result.errors.length === 0 || result.posted > 0,
-    channel: channelId,
-    posted: result.posted,
-    errors: result.errors,
-  });
+  try {
+    const result = await postQuizzesToTarget(env, channelId, count, fetchFn);
+    sendJson(res, 200, {
+      ok: result.errors.length === 0 || result.posted > 0,
+      channel: channelId,
+      posted: result.posted,
+      errors: result.errors,
+    });
+  } catch (err) {
+    sendJson(res, 500, {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
-export function handleHealthRequest(env: BotEnv): Response {
-  return Response.json({
+export function handleHealthNodeRequest(
+  _req: NodeApiRequest,
+  res: ServerResponse,
+  env: BotEnv
+): void {
+  sendJson(res, 200, {
     ok: true,
     service: "kerala-psc-quiz-bot",
     platform: "vercel",
     channel: getChannelId(env),
+    botTokenConfigured: Boolean(env.TELEGRAM_BOT_TOKEN),
+    webhookSecretConfigured: Boolean(env.TELEGRAM_WEBHOOK_SECRET),
     redisConfigured: isPersistentStorageConfigured(env),
   });
 }

@@ -1,4 +1,4 @@
-import type { QuizQuestion, ScrapePageResult } from "./types.js";
+import type { QuizQuestion, ScrapePageResult } from "./types";
 
 export const DEFAULT_SCRAPE_FEED_URL =
   "https://keralapscgk.com/feeds/posts/default/-/Mock%20Test";

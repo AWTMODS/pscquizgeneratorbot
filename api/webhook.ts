@@ -1,13 +1,13 @@
-import { handleWebhookRequest, readBotEnv } from "../src/bot.js";
+import type { ServerResponse } from "node:http";
+import {
+  handleWebhookNodeRequest,
+  readBotEnv,
+  type NodeApiRequest,
+} from "../src/bot";
 
-export function GET(): Response {
-  return Response.json({
-    ok: true,
-    endpoint: "/api/webhook",
-    message: "Send Telegram POST updates here.",
-  });
-}
-
-export async function POST(request: Request): Promise<Response> {
-  return handleWebhookRequest(request, readBotEnv());
+export default async function handler(
+  req: NodeApiRequest,
+  res: ServerResponse
+): Promise<void> {
+  await handleWebhookNodeRequest(req, res, readBotEnv());
 }

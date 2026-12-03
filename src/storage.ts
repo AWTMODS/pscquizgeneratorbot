@@ -1,5 +1,5 @@
-import { DEFAULT_SCRAPE_FEED_URL, scrapeKeralaPscFeedPage } from "./scraper.js";
-import type { BotEnv, QuizQuestion, StoredState } from "./types.js";
+import { DEFAULT_SCRAPE_FEED_URL, scrapeKeralaPscFeedPage } from "./scraper";
+import type { BotEnv, QuizQuestion, StoredState } from "./types";
 
 const STATE_KEY = "psc_quiz_state_v1";
 const MAX_POOL_SIZE = 600;

@@ -25,47 +25,55 @@ function loadLocalEnv(): Record<string, string> {
   return result;
 }
 
-const fileVars = loadLocalEnv();
-const token = process.env.TELEGRAM_BOT_TOKEN ?? fileVars.TELEGRAM_BOT_TOKEN;
-const secret = process.env.TELEGRAM_WEBHOOK_SECRET ?? fileVars.TELEGRAM_WEBHOOK_SECRET;
-const rawUrl = process.argv[2] ?? process.env.WEBHOOK_URL;
+async function main(): Promise<void> {
+  const fileVars = loadLocalEnv();
+  const token = process.env.TELEGRAM_BOT_TOKEN ?? fileVars.TELEGRAM_BOT_TOKEN;
+  const secret =
+    process.env.TELEGRAM_WEBHOOK_SECRET ?? fileVars.TELEGRAM_WEBHOOK_SECRET;
+  const rawUrl = process.argv[2] ?? process.env.WEBHOOK_URL;
 
-if (!token) {
-  console.error("Missing TELEGRAM_BOT_TOKEN (pass via env or .env.local).");
+  if (!token) {
+    console.error("Missing TELEGRAM_BOT_TOKEN (pass via env or .env.local).");
+    process.exit(1);
+  }
+  if (!rawUrl) {
+    console.error(
+      "Usage: npm run webhook:setup -- https://<your-project>.vercel.app/api/webhook"
+    );
+    process.exit(1);
+  }
+
+  const normalized = rawUrl.replace(/\/+$/, "");
+  const webhookUrl =
+    normalized.endsWith("/api/webhook") || normalized.endsWith("/webhook")
+      ? normalized
+      : `${normalized}/api/webhook`;
+
+  const payload: Record<string, unknown> = {
+    url: webhookUrl,
+    allowed_updates: ["message"],
+  };
+  if (secret) {
+    payload.secret_token = secret;
+  }
+
+  const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  console.log("setWebhook response:", JSON.stringify(data, null, 2));
+
+  if (!res.ok || !(data as { ok?: boolean }).ok) {
+    process.exit(1);
+  }
+
+  const infoRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
+  console.log("getWebhookInfo:", JSON.stringify(await infoRes.json(), null, 2));
+}
+
+main().catch((err) => {
+  console.error(err);
   process.exit(1);
-}
-if (!rawUrl) {
-  console.error(
-    "Usage: node scripts/setup-webhook.ts https://<your-project>.vercel.app/api/webhook"
-  );
-  process.exit(1);
-}
-
-const normalized = rawUrl.replace(/\/+$/, "");
-const webhookUrl =
-  normalized.endsWith("/api/webhook") || normalized.endsWith("/webhook")
-    ? normalized
-    : `${normalized}/api/webhook`;
-
-const payload: Record<string, unknown> = {
-  url: webhookUrl,
-  allowed_updates: ["message"],
-};
-if (secret) {
-  payload.secret_token = secret;
-}
-
-const res = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(payload),
 });
-const data = await res.json();
-console.log("setWebhook response:", JSON.stringify(data, null, 2));
-
-if (!res.ok || !(data as { ok?: boolean }).ok) {
-  process.exit(1);
-}
-
-const infoRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
-console.log("getWebhookInfo:", JSON.stringify(await infoRes.json(), null, 2));

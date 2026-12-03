@@ -1,23 +1,68 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
 import test from "node:test";
 import {
-  handleCronRequest,
-  handleHealthRequest,
-  handleWebhookRequest,
-} from "../src/bot.js";
+  handleCronNodeRequest,
+  handleHealthNodeRequest,
+  handleWebhookNodeRequest,
+  type NodeApiRequest,
+} from "../src/bot";
 import {
   cleanHtmlText,
   decodeHtmlEntities,
   extractQuestionsFromPaperHtml,
   scrapeKeralaPscFeedPage,
-} from "../src/scraper.js";
+} from "../src/scraper";
 import {
   loadState,
   resetMemoryStateForTests,
   saveState,
-} from "../src/storage.js";
-import { formatQuizExplanation, sendQuizPoll } from "../src/telegram.js";
-import type { BotEnv } from "../src/types.js";
+} from "../src/storage";
+import { formatQuizExplanation, sendQuizPoll } from "../src/telegram";
+import type { BotEnv } from "../src/types";
+
+function createMockReq(options: {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+}): NodeApiRequest {
+  const req = new EventEmitter() as NodeApiRequest;
+  req.method = options.method ?? "GET";
+  req.headers = options.headers ?? {};
+  req.body = options.body;
+  return req;
+}
+
+function createMockRes(): {
+  res: ServerResponse;
+  getStatus: () => number;
+  getJson: <T>() => T;
+} {
+  let statusCode = 200;
+  let body = "";
+  const headers: Record<string, string> = {};
+  const res = {
+    setHeader(key: string, val: string) {
+      headers[key.toLowerCase()] = val;
+    },
+    end(chunk?: string) {
+      if (chunk) body += chunk;
+    },
+    set statusCode(code: number) {
+      statusCode = code;
+    },
+    get statusCode() {
+      return statusCode;
+    },
+  } as unknown as ServerResponse;
+
+  return {
+    res,
+    getStatus: () => statusCode,
+    getJson: <T>() => JSON.parse(body) as T,
+  };
+}
 
 test("decodeHtmlEntities and cleanHtmlText normalize Malayalam HTML cleanly", () => {
   const raw =
@@ -170,7 +215,10 @@ test("Upstash Redis state load and save use REST API", async () => {
 
   const fakeFetch: typeof fetch = async (input, init) => {
     const url = String(input);
-    assert.equal(init?.headers && (init.headers as Record<string, string>).Authorization, "Bearer redis-secret");
+    assert.equal(
+      init?.headers && (init.headers as Record<string, string>).Authorization,
+      "Bearer redis-secret"
+    );
     if (url.includes("/get/")) {
       return new Response(
         JSON.stringify({
@@ -197,7 +245,7 @@ test("Upstash Redis state load and save use REST API", async () => {
   assert.match(savedBody, /"q2"/);
 });
 
-test("Vercel handlers validate secrets and post quiz on cron", async () => {
+test("Vercel Node handlers validate secrets and post quiz on cron", async () => {
   resetMemoryStateForTests();
   const env: BotEnv = {
     TELEGRAM_BOT_TOKEN: "test-token",
@@ -207,42 +255,49 @@ test("Vercel handlers validate secrets and post quiz on cron", async () => {
     SCRAPE_FEED_URL: "https://example.test/feed",
   };
 
-  const healthRes = handleHealthRequest(env);
-  assert.equal(healthRes.status, 200);
-  const healthJson = (await healthRes.json()) as {
+  const healthMock = createMockRes();
+  handleHealthNodeRequest(createMockReq({ method: "GET" }), healthMock.res, env);
+  assert.equal(healthMock.getStatus(), 200);
+  const healthJson = healthMock.getJson<{
     ok: boolean;
     platform: string;
     channel: string;
-  };
+  }>();
   assert.equal(healthJson.ok, true);
   assert.equal(healthJson.platform, "vercel");
   assert.equal(healthJson.channel, "@kerala_pscquiz");
 
-  const badWebhookRes = await handleWebhookRequest(
-    new Request("https://bot.vercel.app/api/webhook", {
+  const badWebhookMock = createMockRes();
+  await handleWebhookNodeRequest(
+    createMockReq({
       method: "POST",
-      headers: { "X-Telegram-Bot-Api-Secret-Token": "wrong" },
-      body: JSON.stringify({ update_id: 1 }),
+      headers: { "x-telegram-bot-api-secret-token": "wrong" },
+      body: { update_id: 1 },
     }),
+    badWebhookMock.res,
     env
   );
-  assert.equal(badWebhookRes.status, 401);
+  assert.equal(badWebhookMock.getStatus(), 401);
 
-  const okWebhookRes = await handleWebhookRequest(
-    new Request("https://bot.vercel.app/api/webhook", {
+  const okWebhookMock = createMockRes();
+  await handleWebhookNodeRequest(
+    createMockReq({
       method: "POST",
-      headers: { "X-Telegram-Bot-Api-Secret-Token": "super-secret" },
-      body: JSON.stringify({ update_id: 2 }),
+      headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+      body: { update_id: 2 },
     }),
+    okWebhookMock.res,
     env
   );
-  assert.equal(okWebhookRes.status, 200);
+  assert.equal(okWebhookMock.getStatus(), 200);
 
-  const badCronRes = await handleCronRequest(
-    new Request("https://bot.vercel.app/api/cron"),
+  const badCronMock = createMockRes();
+  await handleCronNodeRequest(
+    createMockReq({ method: "GET" }),
+    badCronMock.res,
     env
   );
-  assert.equal(badCronRes.status, 401);
+  assert.equal(badCronMock.getStatus(), 401);
 
   const sentPolls: Record<string, unknown>[] = [];
   const fakeFetch: typeof fetch = async (input, init) => {
@@ -281,15 +336,18 @@ test("Vercel handlers validate secrets and post quiz on cron", async () => {
     throw new Error(`Unexpected fetch: ${url}`);
   };
 
-  const okCronRes = await handleCronRequest(
-    new Request("https://bot.vercel.app/api/cron", {
-      headers: { Authorization: "Bearer cron-secret" },
+  const okCronMock = createMockRes();
+  await handleCronNodeRequest(
+    createMockReq({
+      method: "GET",
+      headers: { authorization: "Bearer cron-secret" },
     }),
+    okCronMock.res,
     env,
     fakeFetch
   );
-  assert.equal(okCronRes.status, 200);
-  const cronJson = (await okCronRes.json()) as { ok: boolean; posted: number };
+  assert.equal(okCronMock.getStatus(), 200);
+  const cronJson = okCronMock.getJson<{ ok: boolean; posted: number }>();
   assert.equal(cronJson.ok, true);
   assert.equal(cronJson.posted, 1);
   assert.equal(sentPolls.length, 1);

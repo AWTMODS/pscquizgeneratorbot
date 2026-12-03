@@ -2,7 +2,6 @@
   "name": "kerala-psc-quiz-bot",
   "version": "1.0.0",
   "description": "Free Vercel webhook + scheduled Telegram bot that scrapes Kerala PSC questions and posts quiz polls to @kerala_pscquiz",
-  "type": "module",
   "private": true,
   "scripts": {
     "dev": "vercel dev",

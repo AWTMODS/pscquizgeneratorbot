@@ -1,5 +1,13 @@
-import { handleCronRequest, readBotEnv } from "../src/bot.js";
+import type { ServerResponse } from "node:http";
+import {
+  handleCronNodeRequest,
+  readBotEnv,
+  type NodeApiRequest,
+} from "../src/bot";
 
-export async function GET(request: Request): Promise<Response> {
-  return handleCronRequest(request, readBotEnv());
+export default async function handler(
+  req: NodeApiRequest,
+  res: ServerResponse
+): Promise<void> {
+  await handleCronNodeRequest(req, res, readBotEnv());
 }
