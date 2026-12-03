@@ -4,6 +4,8 @@ import type { BotEnv, QuizQuestion, StoredState } from "./types";
 const STATE_KEY = "psc_quiz_state_v1";
 const MAX_POOL_SIZE = 600;
 const MAX_POSTED_HISTORY = 10000;
+const MAX_CHAT_SEEN_IDS = 300;
+const MAX_TRACKED_CHATS = 300;
 const LOW_POOL_THRESHOLD = 10;
 
 // Warm-instance fallback when Upstash Redis / Vercel KV is not configured.
@@ -13,6 +15,7 @@ export function createEmptyState(): StoredState {
   return {
     pool: [],
     postedIds: [],
+    chatSeenIds: {},
     nextStartIndex: 1,
     totalScrapedCount: 0,
   };
@@ -29,6 +32,19 @@ export function isPersistentStorageConfigured(env: BotEnv): boolean {
   return getRedisConfig(env) !== null;
 }
 
+function normalizeChatSeenIds(raw: unknown): Record<string, string[]> {
+  if (!raw || typeof raw !== "object") return {};
+  const result: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      result[k] = v
+        .filter((item): item is string => typeof item === "string")
+        .slice(-MAX_CHAT_SEEN_IDS);
+    }
+  }
+  return result;
+}
+
 function normalizeState(raw: unknown): StoredState {
   if (!raw || typeof raw !== "object") {
     return createEmptyState();
@@ -37,6 +53,7 @@ function normalizeState(raw: unknown): StoredState {
   return {
     pool: Array.isArray(parsed.pool) ? parsed.pool : [],
     postedIds: Array.isArray(parsed.postedIds) ? parsed.postedIds : [],
+    chatSeenIds: normalizeChatSeenIds(parsed.chatSeenIds),
     nextStartIndex:
       typeof parsed.nextStartIndex === "number" && parsed.nextStartIndex >= 1
         ? parsed.nextStartIndex
@@ -80,10 +97,17 @@ export async function saveState(
   state: StoredState,
   fetchFn: typeof fetch = fetch
 ): Promise<void> {
+  const chatEntries = Object.entries(state.chatSeenIds).slice(-MAX_TRACKED_CHATS);
+  const trimmedChatSeen: Record<string, string[]> = {};
+  for (const [chatKey, ids] of chatEntries) {
+    trimmedChatSeen[chatKey] = ids.slice(-MAX_CHAT_SEEN_IDS);
+  }
+
   const trimmed: StoredState = {
     ...state,
     pool: state.pool.slice(0, MAX_POOL_SIZE),
     postedIds: state.postedIds.slice(-MAX_POSTED_HISTORY),
+    chatSeenIds: trimmedChatSeen,
   };
 
   const redis = getRedisConfig(env);
@@ -124,6 +148,18 @@ export async function scrapeIntoState(
   fetchFn: typeof fetch = fetch
 ): Promise<RefillResult> {
   const feedUrl = env.SCRAPE_FEED_URL?.trim() || DEFAULT_SCRAPE_FEED_URL;
+
+  // Without persistent Redis, jump to a varied paper index on cold start so
+  // consecutive serverless invocations do not always pull from paper #1.
+  if (
+    !isPersistentStorageConfigured(env) &&
+    state.totalScrapedCount === 0 &&
+    state.nextStartIndex === 1 &&
+    !env.SCRAPE_FEED_URL
+  ) {
+    state.nextStartIndex = Math.floor(Math.random() * 90) + 1;
+  }
+
   const page = await scrapeKeralaPscFeedPage(
     feedUrl,
     state.nextStartIndex,
@@ -157,9 +193,9 @@ export async function scrapeIntoState(
 }
 
 /**
- * Pick an unposted Kerala PSC question from the state pool, refilling via scraper if low.
+ * Pick an unposted Kerala PSC question for the channel, refilling via scraper if low.
  */
-export async function takeNextQuestion(
+export async function takeNextChannelQuestion(
   env: BotEnv,
   state: StoredState,
   fetchFn: typeof fetch = fetch
@@ -172,24 +208,53 @@ export async function takeNextQuestion(
     await scrapeIntoState(env, state, 10, fetchFn);
   }
 
-  // Fallback when archive was fully traversed: live scrape without dedupe
   if (state.pool.length === 0) {
-    const feedUrl = env.SCRAPE_FEED_URL?.trim() || DEFAULT_SCRAPE_FEED_URL;
-    const page = await scrapeKeralaPscFeedPage(
-      feedUrl,
-      state.nextStartIndex,
-      4,
-      fetchFn
-    );
-    state.nextStartIndex = page.nextStartIndex;
-    if (page.questions.length === 0) return null;
-    const randomIdx = Math.floor(Math.random() * page.questions.length);
-    return page.questions[randomIdx];
+    return null;
   }
 
   const pickIndex = Math.floor(Math.random() * state.pool.length);
   const [picked] = state.pool.splice(pickIndex, 1);
   return picked ?? null;
+}
+
+/**
+ * Pick a question for an interactive /quiz user without draining the channel's queue
+ * or marking the question as posted to the channel. Tracks per-chat seen IDs to avoid repeats.
+ */
+export async function takeQuizForChat(
+  env: BotEnv,
+  state: StoredState,
+  chatId: string | number,
+  fetchFn: typeof fetch = fetch
+): Promise<QuizQuestion | null> {
+  const key = String(chatId);
+  const seen = new Set(state.chatSeenIds[key] ?? []);
+
+  if (state.pool.length < LOW_POOL_THRESHOLD) {
+    await scrapeIntoState(env, state, 6, fetchFn);
+  }
+
+  let unseen = state.pool.filter((q) => !seen.has(q.id));
+  if (unseen.length === 0) {
+    await scrapeIntoState(env, state, 6, fetchFn);
+    unseen = state.pool.filter((q) => !seen.has(q.id));
+  }
+
+  if (unseen.length === 0 && state.pool.length > 0) {
+    // User has seen every question currently in pool; reset only their chat history.
+    state.chatSeenIds[key] = [];
+    unseen = state.pool;
+  }
+
+  if (unseen.length === 0) {
+    return null;
+  }
+
+  const picked = unseen[Math.floor(Math.random() * unseen.length)];
+  const history = state.chatSeenIds[key] ?? [];
+  history.push(picked.id);
+  state.chatSeenIds[key] = history.slice(-MAX_CHAT_SEEN_IDS);
+  return picked;
 }
 
 export function markQuestionPosted(state: StoredState, questionId: string): void {

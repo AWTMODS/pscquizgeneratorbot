@@ -32,6 +32,7 @@ export interface ScrapePageResult {
 export interface StoredState {
   pool: QuizQuestion[];
   postedIds: string[];
+  chatSeenIds: Record<string, string[]>;
   nextStartIndex: number;
   totalScrapedCount: number;
   lastScrapedAt?: string;

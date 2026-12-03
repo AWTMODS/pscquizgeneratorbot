@@ -6,7 +6,8 @@ import {
   markQuestionPosted,
   saveState,
   scrapeIntoState,
-  takeNextQuestion,
+  takeNextChannelQuestion,
+  takeQuizForChat,
 } from "./storage";
 import { sendMessage, sendQuizPoll } from "./telegram";
 import type { BotEnv, TelegramMessage, TelegramUpdate } from "./types";
@@ -40,10 +41,14 @@ function shouldIncludeExplanation(env: BotEnv): boolean {
   return (env.INCLUDE_SOURCE_EXPLANATION ?? "true").toLowerCase() !== "false";
 }
 
+/**
+ * Admin commands (/post, /scrape, /stats, /reset) require explicit ADMIN_CHAT_IDS.
+ * Regular users can only use /quiz (and /start, /help).
+ */
 function isAdminAuthorized(message: TelegramMessage, env: BotEnv): boolean {
   const rawAdmins = env.ADMIN_CHAT_IDS?.trim();
   if (!rawAdmins) {
-    return message.chat.type === "private";
+    return false;
   }
   const allowlist = new Set(
     rawAdmins
@@ -99,7 +104,7 @@ async function readJsonBody(req: NodeApiRequest): Promise<unknown> {
   return JSON.parse(raw);
 }
 
-export async function postQuizzesToTarget(
+export async function postChannelQuizzes(
   env: BotEnv,
   targetChatId: string | number,
   count: number,
@@ -111,9 +116,9 @@ export async function postQuizzesToTarget(
   const errors: string[] = [];
 
   for (let i = 0; i < count; i++) {
-    const question = await takeNextQuestion(env, state, fetchFn);
+    const question = await takeNextChannelQuestion(env, state, fetchFn);
     if (!question) {
-      errors.push("No Kerala PSC questions could be scraped right now.");
+      errors.push("No new Kerala PSC questions available right now.");
       break;
     }
 
@@ -151,48 +156,66 @@ export async function handleTelegramCommand(
 
   const chatId = message.chat.id;
   const channelId = getChannelId(env);
+  const isAdmin = isAdminAuthorized(message, env);
   const hasRedis = isPersistentStorageConfigured(env);
 
   switch (parsed.command) {
     case "start":
     case "help": {
-      const helpText = [
+      const lines = [
         "<b>Kerala PSC Quiz Bot</b>",
         "",
-        `Target Channel: <code>${channelId}</code>`,
-        `Storage: ${hasRedis ? "Upstash Redis (deduplication active)" : "In-memory (live-scrape mode)"}`,
-        "",
-        "<b>Commands:</b>",
-        "/quiz — Try a Kerala PSC quiz here in this chat",
-        "/post [1-5] — Scrape & post quiz poll(s) to the channel",
-        "/scrape — Scrape fresh Kerala PSC question papers into the pool",
-        "/stats — Show scraped pool & posted counts",
-        "/reset — Clear posted history (admin only)",
-      ].join("\n");
-      await sendMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpText, "HTML", fetchFn);
+        "Use /quiz to get a Kerala PSC quiz question.",
+        `Channel: ${channelId} (auto-posted every 2 hours)`,
+      ];
+      if (isAdmin) {
+        lines.push(
+          "",
+          "<b>Admin Commands:</b>",
+          "/post [1-5] — Post quiz poll(s) to channel",
+          "/scrape — Scrape next papers into pool",
+          "/stats — Show pool & posted counts",
+          "/reset — Clear history"
+        );
+      }
+      await sendMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        lines.join("\n"),
+        "HTML",
+        fetchFn
+      );
       return;
     }
 
     case "quiz": {
-      const result = await postQuizzesToTarget(env, chatId, 1, fetchFn);
-      if (result.posted === 0) {
+      const state = await loadState(env, fetchFn);
+      const question = await takeQuizForChat(env, state, chatId, fetchFn);
+      if (!question) {
         await sendMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          `Could not send quiz: ${result.errors.join("; ")}`,
+          "Could not fetch a Kerala PSC quiz right now. Please try again.",
           undefined,
           fetchFn
         );
+        return;
       }
+
+      await sendQuizPoll(env.TELEGRAM_BOT_TOKEN, chatId, question, {
+        includeExplanation: shouldIncludeExplanation(env),
+        fetchFn,
+      });
+      await saveState(env, state, fetchFn);
       return;
     }
 
     case "post": {
-      if (!isAdminAuthorized(message, env)) {
+      if (!isAdmin) {
         await sendMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Unauthorized. Only configured admins can post to the channel.",
+          "Only /quiz is available. Use /quiz to practice a Kerala PSC question.",
           undefined,
           fetchFn
         );
@@ -204,7 +227,7 @@ export async function handleTelegramCommand(
         ? Math.max(1, Math.min(5, requested))
         : 1;
 
-      const result = await postQuizzesToTarget(env, channelId, count, fetchFn);
+      const result = await postChannelQuizzes(env, channelId, count, fetchFn);
       const reply =
         result.posted > 0
           ? `Posted ${result.posted} Kerala PSC quiz(zes) to ${channelId}.${
@@ -217,11 +240,11 @@ export async function handleTelegramCommand(
     }
 
     case "scrape": {
-      if (!isAdminAuthorized(message, env)) {
+      if (!isAdmin) {
         await sendMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Unauthorized. Only configured admins can trigger scraping.",
+          "Only /quiz is available. Use /quiz to practice a Kerala PSC question.",
           undefined,
           fetchFn
         );
@@ -247,12 +270,23 @@ export async function handleTelegramCommand(
     }
 
     case "stats": {
+      if (!isAdmin) {
+        await sendMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          "Only /quiz is available. Use /quiz to practice a Kerala PSC question.",
+          undefined,
+          fetchFn
+        );
+        return;
+      }
+
       const state = await loadState(env, fetchFn);
       const lines = [
         "<b>Kerala PSC Quiz Bot Stats</b>",
         `Channel: <code>${channelId}</code>`,
         `Unposted pool: <b>${state.pool.length}</b>`,
-        `Total posted: <b>${state.postedIds.length}</b>`,
+        `Total posted to channel: <b>${state.postedIds.length}</b>`,
         `Next archive paper index: <b>${state.nextStartIndex}</b>`,
         `Last scraped: ${state.lastScrapedAt ?? "Never"}`,
         `Last posted: ${state.lastPostedAt ?? "Never"}`,
@@ -268,11 +302,11 @@ export async function handleTelegramCommand(
     }
 
     case "reset": {
-      if (!isAdminAuthorized(message, env)) {
+      if (!isAdmin) {
         await sendMessage(
           env.TELEGRAM_BOT_TOKEN,
           chatId,
-          "Unauthorized. Only configured admins can reset history.",
+          "Only /quiz is available. Use /quiz to practice a Kerala PSC question.",
           undefined,
           fetchFn
         );
@@ -289,8 +323,16 @@ export async function handleTelegramCommand(
       return;
     }
 
-    default:
+    default: {
+      await sendMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "Use /quiz to get a Kerala PSC quiz question.",
+        undefined,
+        fetchFn
+      );
       return;
+    }
   }
 }
 
@@ -384,7 +426,7 @@ export async function handleCronNodeRequest(
   const channelId = getChannelId(env);
 
   try {
-    const result = await postQuizzesToTarget(env, channelId, count, fetchFn);
+    const result = await postChannelQuizzes(env, channelId, count, fetchFn);
     sendJson(res, 200, {
       ok: result.errors.length === 0 || result.posted > 0,
       channel: channelId,
@@ -411,6 +453,7 @@ export function handleHealthNodeRequest(
     channel: getChannelId(env),
     botTokenConfigured: Boolean(env.TELEGRAM_BOT_TOKEN),
     webhookSecretConfigured: Boolean(env.TELEGRAM_WEBHOOK_SECRET),
+    cronSecretConfigured: Boolean(env.CRON_SECRET),
     redisConfigured: isPersistentStorageConfigured(env),
   });
 }

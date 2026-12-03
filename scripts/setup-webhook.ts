@@ -71,6 +71,17 @@ async function main(): Promise<void> {
 
   const infoRes = await fetch(`https://api.telegram.org/bot${token}/getWebhookInfo`);
   console.log("getWebhookInfo:", JSON.stringify(await infoRes.json(), null, 2));
+
+  const cmdRes = await fetch(`https://api.telegram.org/bot${token}/setMyCommands`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      commands: [
+        { command: "quiz", description: "Get a Kerala PSC quiz question" },
+      ],
+    }),
+  });
+  console.log("setMyCommands:", JSON.stringify(await cmdRes.json(), null, 2));
 }
 
 main().catch((err) => {

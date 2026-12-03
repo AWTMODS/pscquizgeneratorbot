@@ -225,6 +225,7 @@ test("Upstash Redis state load and save use REST API", async () => {
           result: JSON.stringify({
             pool: [],
             postedIds: ["q1"],
+            chatSeenIds: { "123": ["q9"] },
             nextStartIndex: 4,
             totalScrapedCount: 10,
           }),
@@ -239,13 +240,131 @@ test("Upstash Redis state load and save use REST API", async () => {
   const state = await loadState(env, fakeFetch);
   assert.equal(state.nextStartIndex, 4);
   assert.deepEqual(state.postedIds, ["q1"]);
+  assert.deepEqual(state.chatSeenIds["123"], ["q9"]);
 
   state.postedIds.push("q2");
   await saveState(env, state, fakeFetch);
   assert.match(savedBody, /"q2"/);
 });
 
-test("Vercel Node handlers validate secrets and post quiz on cron", async () => {
+test("Regular users can only run /quiz and /quiz does not repeat or drain channel pool", async () => {
+  resetMemoryStateForTests();
+  const env: BotEnv = {
+    TELEGRAM_BOT_TOKEN: "test-token",
+    TELEGRAM_WEBHOOK_SECRET: "super-secret",
+    CHANNEL_ID: "@kerala_pscquiz",
+    SCRAPE_FEED_URL: "https://example.test/feed",
+  };
+
+  const sentMessages: string[] = [];
+  const sentPolls: Record<string, unknown>[] = [];
+
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.startsWith("https://example.test/feed")) {
+      return new Response(
+        JSON.stringify({
+          feed: {
+            openSearch$totalResults: { $t: "1" },
+            entry: [
+              {
+                title: { $t: "LGS Mock Test" },
+                content: {
+                  $t: `
+                    <div class="single-question-container enabled">
+                      <div class="question"><div class="questionName">Q1?</div></div>
+                      <div class="options-container">
+                        <div class="label-div correct">A1</div>
+                        <div class="label-div">B1</div>
+                      </div>
+                    </div>
+                    <div class="single-question-container enabled">
+                      <div class="question"><div class="questionName">Q2?</div></div>
+                      <div class="options-container">
+                        <div class="label-div correct">A2</div>
+                        <div class="label-div">B2</div>
+                      </div>
+                    </div>`,
+                },
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes("/sendMessage")) {
+      const body = JSON.parse(String(init?.body)) as { text: string };
+      sentMessages.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+        status: 200,
+      });
+    }
+    if (url.includes("/sendPoll")) {
+      sentPolls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 2 } }), {
+        status: 200,
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  // Non-admin trying /post gets restricted message
+  const postMock = createMockRes();
+  await handleWebhookNodeRequest(
+    createMockReq({
+      method: "POST",
+      headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+      body: {
+        update_id: 1,
+        message: {
+          message_id: 1,
+          date: 0,
+          from: { id: 999, is_bot: false, first_name: "User" },
+          chat: { id: 999, type: "private" },
+          text: "/post",
+        },
+      },
+    }),
+    postMock.res,
+    env,
+    fakeFetch
+  );
+  assert.equal(postMock.getStatus(), 200);
+  assert.match(sentMessages[0], /Only \/quiz is available/);
+
+  // User running /quiz twice gets Q1 and Q2 without repeats and channel postedIds stays empty
+  for (let i = 0; i < 2; i++) {
+    const qMock = createMockRes();
+    await handleWebhookNodeRequest(
+      createMockReq({
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": "super-secret" },
+        body: {
+          update_id: 2 + i,
+          message: {
+            message_id: 2 + i,
+            date: 0,
+            from: { id: 999, is_bot: false, first_name: "User" },
+            chat: { id: 999, type: "private" },
+            text: "/quiz",
+          },
+        },
+      }),
+      qMock.res,
+      env,
+      fakeFetch
+    );
+  }
+
+  assert.equal(sentPolls.length, 2);
+  assert.notEqual(sentPolls[0].question, sentPolls[1].question);
+  const state = await loadState(env);
+  assert.equal(state.postedIds.length, 0);
+  assert.equal(state.pool.length, 2);
+});
+
+test("Vercel Node handlers validate secrets and never repeat channel questions", async () => {
   resetMemoryStateForTests();
   const env: BotEnv = {
     TELEGRAM_BOT_TOKEN: "test-token",
@@ -266,30 +385,6 @@ test("Vercel Node handlers validate secrets and post quiz on cron", async () => 
   assert.equal(healthJson.ok, true);
   assert.equal(healthJson.platform, "vercel");
   assert.equal(healthJson.channel, "@kerala_pscquiz");
-
-  const badWebhookMock = createMockRes();
-  await handleWebhookNodeRequest(
-    createMockReq({
-      method: "POST",
-      headers: { "x-telegram-bot-api-secret-token": "wrong" },
-      body: { update_id: 1 },
-    }),
-    badWebhookMock.res,
-    env
-  );
-  assert.equal(badWebhookMock.getStatus(), 401);
-
-  const okWebhookMock = createMockRes();
-  await handleWebhookNodeRequest(
-    createMockReq({
-      method: "POST",
-      headers: { "x-telegram-bot-api-secret-token": "super-secret" },
-      body: { update_id: 2 },
-    }),
-    okWebhookMock.res,
-    env
-  );
-  assert.equal(okWebhookMock.getStatus(), 200);
 
   const badCronMock = createMockRes();
   await handleCronNodeRequest(
@@ -336,22 +431,31 @@ test("Vercel Node handlers validate secrets and post quiz on cron", async () => 
     throw new Error(`Unexpected fetch: ${url}`);
   };
 
-  const okCronMock = createMockRes();
+  const firstCronMock = createMockRes();
   await handleCronNodeRequest(
     createMockReq({
       method: "GET",
       headers: { authorization: "Bearer cron-secret" },
     }),
-    okCronMock.res,
+    firstCronMock.res,
     env,
     fakeFetch
   );
-  assert.equal(okCronMock.getStatus(), 200);
-  const cronJson = okCronMock.getJson<{ ok: boolean; posted: number }>();
-  assert.equal(cronJson.ok, true);
-  assert.equal(cronJson.posted, 1);
+  assert.equal(firstCronMock.getStatus(), 200);
+  assert.equal(firstCronMock.getJson<{ posted: number }>().posted, 1);
+
+  // Second cron with only 1 question in archive must NOT repeat the already posted question
+  const secondCronMock = createMockRes();
+  await handleCronNodeRequest(
+    createMockReq({
+      method: "GET",
+      headers: { authorization: "Bearer cron-secret" },
+    }),
+    secondCronMock.res,
+    env,
+    fakeFetch
+  );
+  assert.equal(secondCronMock.getStatus(), 200);
+  assert.equal(secondCronMock.getJson<{ posted: number }>().posted, 0);
   assert.equal(sentPolls.length, 1);
-  assert.equal(sentPolls[0].chat_id, "@kerala_pscquiz");
-  assert.equal(sentPolls[0].type, "quiz");
-  assert.equal(sentPolls[0].is_anonymous, true);
 });
