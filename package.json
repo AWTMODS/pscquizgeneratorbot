@@ -6,11 +6,10 @@
   "scripts": {
     "dev": "vercel dev",
     "deploy": "vercel --prod",
-    "build": "tsc",
-    "test": "tsc && node --test dist/tests/*.test.js",
+    "test": "tsc --noEmit false --outDir dist && node --test dist/tests/*.test.js",
     "typecheck": "tsc --noEmit",
-    "scrape:preview": "tsc && node dist/scripts/test-scrape.js",
-    "webhook:setup": "tsc && node dist/scripts/setup-webhook.js"
+    "scrape:preview": "tsc --noEmit false --outDir dist && node dist/scripts/test-scrape.js",
+    "webhook:setup": "tsc --noEmit false --outDir dist && node dist/scripts/setup-webhook.js"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
