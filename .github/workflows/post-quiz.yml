@@ -3,7 +3,8 @@ name: Post Kerala PSC Quiz Every 2 Hours
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 */2 * * *"
+    # Off-peak minute avoids GitHub Actions :00 top-of-hour queue drops
+    - cron: "23 */2 * * *"
 
 jobs:
   trigger-vercel-cron:
